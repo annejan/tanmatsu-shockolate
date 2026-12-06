@@ -1,0 +1,79 @@
+version = 1
+
+# System Shock for Tanmatsu is licensed like Shockolate: GPL version 3 or
+# later. Source files carry their own SPDX headers; this file covers the rest.
+
+# The app, its build glue and its metadata.
+[[annotations]]
+path = [
+    "main/**",
+    "metadata/**",
+    "components/shockolate/**",
+    "README.md",
+    "REUSE.toml",
+    ".gitmodules",
+    ".github/**",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The GPL text, as it comes with Shockolate.
+[[annotations]]
+path = ["LICENSE", "metadata/LICENSE"]
+precedence = "override"
+SPDX-FileCopyrightText = "2007 Free Software Foundation, Inc."
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Shockolate, a git submodule: https://github.com/Interrupt/systemshock
+# Based on the source code that Night Dive Studios released in 2018.
+[[annotations]]
+path = "components/shockolate/ss/**"
+precedence = "override"
+SPDX-FileCopyrightText = ["1994-1995 Looking Glass Technologies, Inc.", "2015-2018 Night Dive Studios, LLC.", "2018-2025 Shockolate Project"]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# libADLMIDI, a git submodule: https://github.com/Wohlstand/libADLMIDI
+# The core is GPL-3.0-or-later, the DOSBox OPL3 emulator GPL-2.0-or-later,
+# the MIDI sequencer and WOPL reader MIT, pl_list BSL-1.0. Most files carry
+# their own headers.
+[[annotations]]
+path = "components/adlmidi/libADLMIDI/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2015-2025 Vitaly Novichkov"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The ESP-IDF glue for libADLMIDI, shared with tanmatsu-descent.
+[[annotations]]
+path = "components/adlmidi/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
+SPDX-License-Identifier = "MIT"
+
+# The build scaffolding comes from Nicolai Electronics' tanmatsu-template,
+# which is CC0-1.0.
+[[annotations]]
+path = [
+    "Makefile",
+    "CMakeLists.txt",
+    "env",
+    "esp_idf_project_configuration.json",
+    "dependencies.lock",
+    ".clang-format",
+    ".clangd",
+    ".gitignore",
+    ".vscode.template/**",
+    "partition_tables/**",
+    "sdkconfigs/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["2024 Nicolai Electronics", "2026 Anne Jan Brouwer"]
+SPDX-License-Identifier = "CC0-1.0"
+
+# USB HID host for mice and keyboards, from tanmatsu-lara. The sources carry
+# their own SPDX headers.
+[[annotations]]
+path = "components/badge_hid/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2025 Badge.Team"
+SPDX-License-Identifier = "MIT"

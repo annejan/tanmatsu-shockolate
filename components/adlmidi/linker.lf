@@ -1,0 +1,8 @@
+# The DOSBox OPL3 emulator renders every sample of the music: run it from
+# IRAM, so that it does not compete with the game for the flash cache.
+
+[mapping:adlmidi]
+archive: libadlmidi.a
+entries:
+    dbopl (noflash)
+    dosbox_opl3 (noflash)

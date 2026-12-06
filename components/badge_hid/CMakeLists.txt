@@ -1,0 +1,12 @@
+idf_component_register(
+	SRCS
+		"src/badge_hid_host.c"
+		"src/badge_hid_drivers.c"
+	INCLUDE_DIRS
+		"include"
+	REQUIRES
+		usb
+		badge-bsp
+		usb_host_hid
+		hid-host
+)

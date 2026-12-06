@@ -1,0 +1,17 @@
+# System Shock keeps a lot of game state in static arrays. Internal SRAM
+# cannot hold that next to ESP-IDF, so the engine's .bss goes to PSRAM.
+# Needs CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y.
+#
+# ESP-IDF's own extram_bss scheme lives in esp_wifi's linker.lf, which is only
+# part of the build when Wi-Fi is, so this component brings its own.
+
+[scheme:shock_extram_bss]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+
+[mapping:shockolate]
+archive: libshockolate.a
+entries:
+    if ESP_ALLOW_BSS_SEG_EXTERNAL_MEMORY = y:
+        * (shock_extram_bss)

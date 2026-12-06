@@ -1,0 +1,327 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Video for Shockolate on the Tanmatsu: the SDL2 window, renderer, surface
+// and palette calls that MacSrc/Shock.c and MacSrc/ShockBitmap.c make.
+//
+// The game draws 8 bit pixels into an SDL_Surface (drawSurface) and once per
+// frame does SDL_CreateTextureFromSurface, SDL_RenderCopy, SDL_DestroyTexture
+// and SDL_RenderPresent. Here SDL_RenderCopy notes which surface to show, and
+// SDL_RenderPresent turns it into RGB565 with the surface's palette and hands
+// it to port/display.c, which scales it onto the panel on core 1. The game
+// draws its own mouse cursor, so there is none to add.
+//
+// The window has no size of its own: it is always the size of the game's
+// picture (320x200 or 640x480), so mouse coordinates are picture coordinates.
+
+#include "SDL.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "crashlog.h"
+#include "display.h"
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+
+static char const TAG[] = "sdl_video";
+
+struct SDL_Window {
+    int w, h;
+};
+
+struct SDL_Renderer {
+    int          logical_w, logical_h;
+    SDL_Surface* source;  // from SDL_RenderCopy, for SDL_RenderPresent
+};
+
+struct SDL_Texture {
+    SDL_Surface* surface;
+};
+
+static struct SDL_Window   the_window;
+static struct SDL_Renderer the_renderer;
+
+// Two pictures: one being converted while the PPA reads the other.
+static uint16_t* pictures[2];
+static int       picture_index;
+static int       picture_w, picture_h;
+
+static uint16_t DRAM_ATTR lut[256];
+static SDL_Palette*       lut_palette;
+static Uint32             lut_version = ~0u;
+
+SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, Uint32 flags) {
+    (void)x;
+    (void)y;
+    (void)flags;
+    ESP_LOGI(TAG, "Window \"%s\", %dx%d", title, w, h);
+    the_window.w = w;
+    the_window.h = h;
+    return &the_window;
+}
+
+void SDL_ShowWindow(SDL_Window* window) {
+    (void)window;
+}
+
+void SDL_RaiseWindow(SDL_Window* window) {
+    (void)window;
+}
+
+void SDL_GetWindowSize(SDL_Window* window, int* w, int* h) {
+    (void)window;
+    if (w) *w = the_renderer.logical_w ? the_renderer.logical_w : the_window.w;
+    if (h) *h = the_renderer.logical_h ? the_renderer.logical_h : the_window.h;
+}
+
+void SDL_SetWindowSize(SDL_Window* window, int w, int h) {
+    (void)window;
+    the_window.w = w;
+    the_window.h = h;
+}
+
+void SDL_SetWindowPosition(SDL_Window* window, int x, int y) {
+    (void)window;
+    (void)x;
+    (void)y;
+}
+
+int SDL_SetWindowFullscreen(SDL_Window* window, Uint32 flags) {
+    (void)window;
+    (void)flags;
+    return 0;
+}
+
+Uint32 SDL_GetWindowFlags(SDL_Window* window) {
+    (void)window;
+    return SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_INPUT_FOCUS;
+}
+
+SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, int index, Uint32 flags) {
+    (void)index;
+    (void)flags;
+    the_renderer.logical_w = window ? window->w : 0;
+    the_renderer.logical_h = window ? window->h : 0;
+    return &the_renderer;
+}
+
+int SDL_RenderSetLogicalSize(SDL_Renderer* renderer, int w, int h) {
+    renderer->logical_w = w;
+    renderer->logical_h = h;
+    return 0;
+}
+
+void SDL_RenderGetLogicalSize(SDL_Renderer* renderer, int* w, int* h) {
+    if (w) *w = renderer->logical_w;
+    if (h) *h = renderer->logical_h;
+}
+
+int SDL_GetRendererOutputSize(SDL_Renderer* renderer, int* w, int* h) {
+    SDL_RenderGetLogicalSize(renderer, w, h);
+    return 0;
+}
+
+int SDL_RenderClear(SDL_Renderer* renderer) {
+    (void)renderer;
+    return 0;
+}
+
+SDL_Texture* SDL_CreateTextureFromSurface(SDL_Renderer* renderer, SDL_Surface* surface) {
+    (void)renderer;
+    // The game makes one per frame and destroys it before presenting: hand
+    // out the same one every time instead of allocating.
+    static SDL_Texture texture;
+    texture.surface = surface;
+    return &texture;
+}
+
+int SDL_SetTextureBlendMode(SDL_Texture* texture, SDL_BlendMode mode) {
+    (void)texture;
+    (void)mode;
+    return 0;
+}
+
+void SDL_DestroyTexture(SDL_Texture* texture) {
+    (void)texture;
+}
+
+int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect* src, const SDL_Rect* dst) {
+    (void)src;
+    (void)dst;
+    renderer->source = texture ? texture->surface : NULL;
+    return 0;
+}
+
+static bool set_picture_size(int w, int h) {
+    if (pictures[0] != NULL && w == picture_w && h == picture_h) {
+        return true;
+    }
+    if (picture_w != 0) {
+        display_present_wait();
+    }
+    for (int i = 0; i < 2; i++) {
+        heap_caps_free(pictures[i]);
+        pictures[i] = display_alloc_buffer(w, h);
+        if (pictures[i] == NULL) {
+            ESP_LOGE(TAG, "No memory for a %dx%d picture", w, h);
+            return false;
+        }
+    }
+    esp_err_t res = picture_w == 0 ? display_init(w, h) : display_set_picture_size(w, h);
+    if (res != ESP_OK) {
+        ESP_LOGE(TAG, "Display setup for %dx%d failed: %s", w, h, esp_err_to_name(res));
+        return false;
+    }
+    picture_w = w;
+    picture_h = h;
+    ESP_LOGI(TAG, "Picture size %dx%d", w, h);
+    return true;
+}
+
+static void update_lut(SDL_Palette* palette) {
+    if (palette == lut_palette && palette->version == lut_version) {
+        return;
+    }
+    for (int i = 0; i < 256; i++) {
+        SDL_Color c = palette->colors[i];
+        lut[i]      = (uint16_t)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+    }
+    lut_palette = palette;
+    lut_version = palette->version;
+}
+
+static void IRAM_ATTR convert(uint16_t* out, const uint8_t* in, int w, int h, int pitch) {
+    for (int y = 0; y < h; y++) {
+        const uint32_t* src = (const uint32_t*)(in + y * pitch);
+        uint32_t*       dst = (uint32_t*)(out + y * w);
+        for (int x = 0; x < w / 4; x++) {
+            uint32_t p = src[x];
+            dst[0]     = lut[p & 0xFF] | ((uint32_t)lut[(p >> 8) & 0xFF] << 16);
+            dst[1]     = lut[(p >> 16) & 0xFF] | ((uint32_t)lut[p >> 24] << 16);
+            dst += 2;
+        }
+    }
+}
+
+void SDL_RenderPresent(SDL_Renderer* renderer) {
+    SDL_Surface* s = renderer->source;
+    if (s == NULL || s->format->palette == NULL) {
+        return;
+    }
+    if (!set_picture_size(s->w, s->h)) {
+        return;
+    }
+    update_lut(s->format->palette);
+    uint16_t* picture = pictures[picture_index];
+    convert(picture, s->pixels, s->w, s->h, s->pitch);
+    display_present_async(picture);
+    picture_index ^= 1;
+    crashlog_progress();
+}
+
+SDL_Palette* SDL_AllocPalette(int ncolors) {
+    SDL_Palette* p = calloc(1, sizeof(*p));
+    if (p == NULL) {
+        return NULL;
+    }
+    p->colors = calloc(ncolors, sizeof(SDL_Color));
+    if (p->colors == NULL) {
+        free(p);
+        return NULL;
+    }
+    for (int i = 0; i < ncolors; i++) {
+        p->colors[i].r = p->colors[i].g = p->colors[i].b = p->colors[i].a = 0xFF;
+    }
+    p->ncolors  = ncolors;
+    p->version  = 1;
+    p->refcount = 1;
+    return p;
+}
+
+int SDL_SetPaletteColors(SDL_Palette* palette, const SDL_Color* colors, int first, int ncolors) {
+    if (palette == NULL || first < 0 || first + ncolors > palette->ncolors) {
+        return -1;
+    }
+    memcpy(palette->colors + first, colors, ncolors * sizeof(SDL_Color));
+    palette->version++;
+    return 0;
+}
+
+static SDL_Surface* new_surface(void* pixels, int w, int h, int depth, int pitch) {
+    if (depth != 8) {
+        ESP_LOGE(TAG, "Only 8 bit surfaces, not %d", depth);
+        return NULL;
+    }
+    SDL_Surface*     s = calloc(1, sizeof(*s));
+    SDL_PixelFormat* f = calloc(1, sizeof(*f));
+    if (s == NULL || f == NULL) {
+        free(s);
+        free(f);
+        return NULL;
+    }
+    f->BitsPerPixel  = 8;
+    f->BytesPerPixel = 1;
+    s->format        = f;
+    s->w             = w;
+    s->h             = h;
+    s->pitch         = pitch;
+    if (pixels == NULL) {
+        // Rows of a multiple of 4 bytes, for convert().
+        s->pitch  = (w + 3) & ~3;
+        s->pixels = heap_caps_calloc(1, s->pitch * h, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s->flags  = 1;  // we own the pixels
+        if (s->pixels == NULL) {
+            free(f);
+            free(s);
+            return NULL;
+        }
+    } else {
+        s->pixels = pixels;
+    }
+    return s;
+}
+
+SDL_Surface* SDL_CreateRGBSurface(Uint32 flags, int w, int h, int depth, Uint32 rmask, Uint32 gmask, Uint32 bmask,
+                                  Uint32 amask) {
+    (void)flags;
+    (void)rmask;
+    (void)gmask;
+    (void)bmask;
+    (void)amask;
+    return new_surface(NULL, w, h, depth, 0);
+}
+
+SDL_Surface* SDL_CreateRGBSurfaceFrom(void* pixels, int w, int h, int depth, int pitch, Uint32 rmask, Uint32 gmask,
+                                      Uint32 bmask, Uint32 amask) {
+    (void)rmask;
+    (void)gmask;
+    (void)bmask;
+    (void)amask;
+    return new_surface(pixels, w, h, depth, pitch);
+}
+
+void SDL_FreeSurface(SDL_Surface* surface) {
+    if (surface == NULL) {
+        return;
+    }
+    if (the_renderer.source == surface) {
+        // The PPA may still read a picture made from it, but not the surface
+        // itself: pictures are copies.
+        the_renderer.source = NULL;
+    }
+    if (surface->flags & 1) {
+        heap_caps_free(surface->pixels);
+    }
+    free(surface->format);
+    free(surface);
+}
+
+int SDL_SetSurfacePalette(SDL_Surface* surface, SDL_Palette* palette) {
+    if (surface == NULL) {
+        return -1;
+    }
+    surface->format->palette = palette;
+    return 0;
+}

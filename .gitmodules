@@ -1,0 +1,6 @@
+[submodule "components/shockolate/ss"]
+	path = components/shockolate/ss
+	url = https://github.com/Interrupt/systemshock.git
+[submodule "components/adlmidi/libADLMIDI"]
+	path = components/adlmidi/libADLMIDI
+	url = https://github.com/Wohlstand/libADLMIDI.git
