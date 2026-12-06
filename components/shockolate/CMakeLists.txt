@@ -53,6 +53,7 @@ set(port_srcs
     port/crashlog.c
     port/movie_tanmatsu.c
     port/profiler.c
+    port/fastmath.c
 )
 
 idf_component_register(
@@ -87,7 +88,7 @@ idf_component_register(
         ${SS_SRC}/GameSrc/Headers
         ${SS_SRC}/MacSrc
         ${SS_SRC}/MusicSrc
-    PRIV_REQUIRES adlmidi badge-bsp esp_driver_gptimer esp_driver_i2s esp_lcd esp_driver_ppa esp_mm esp_timer
+    PRIV_REQUIRES adlmidi badge-bsp esp_driver_dma esp_driver_gptimer esp_driver_i2s esp_lcd esp_driver_ppa esp_mm esp_timer
     LDFRAGMENTS linker.lf
 )
 
@@ -108,16 +109,20 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 #    int/pointer mixes) errors; upstream's desktop compilers still accept it;
 #  - int32_t as int: on riscv32-esp-elf int32_t is long, so upstream's
 #    "int f()" definitions of "int32_t f()" prototypes conflict. Same size,
-#    same calling convention.
+#    same calling convention;
+#  - fgetc/fputc without the stream lock: copy_file() (GameSrc/gamewrap.c)
+#    copies the saved game byte by byte for a new game, a save and a load,
+#    and only the game task uses the engine's files.
 set(engine_opts
     -w
     "$<$<COMPILE_LANGUAGE:C>:-fpermissive>"
     -U__INT32_TYPE__ -D__INT32_TYPE__=int
     -U__UINT32_TYPE__ "-D__UINT32_TYPE__=unsigned int"
+    "$<$<COMPILE_LANGUAGE:C>:-Dfgetc=getc_unlocked;-Dfputc=putc_unlocked>"
 )
 set_source_files_properties(${engine_srcs} PROPERTIES COMPILE_OPTIONS "${engine_opts}")
 # Port code that uses the engine's own headers is built like the engine.
-set_source_files_properties(port/movie_tanmatsu.c PROPERTIES COMPILE_OPTIONS "${engine_opts}")
+set_source_files_properties(port/movie_tanmatsu.c port/fastmath.c PROPERTIES COMPILE_OPTIONS "${engine_opts}")
 # Upstream builds the game and Mac sources with a precompiled header, and some of
 # them rely on what it includes.
 set_source_files_properties(${game_srcs} ${mac_srcs} PROPERTIES COMPILE_OPTIONS
@@ -125,8 +130,10 @@ set_source_files_properties(${game_srcs} ${mac_srcs} PROPERTIES COMPILE_OPTIONS
 
 # exit() and critical_error() go back to the launcher, and relative paths are taken from the
 # game folder on the SD card (port/shock_tanmatsu.c). Movies are opened with one
-# copy in memory (port/movie_tanmatsu.c).
-foreach(sym exit fopen open opendir stat access unlink remove rename mkdir critical_error AfilePrepareRes)
+# copy in memory (port/movie_tanmatsu.c). fix_div() and g3_vec_mag() get exact
+# faster versions (port/fastmath.c).
+foreach(sym exit fopen open opendir stat access unlink remove rename mkdir critical_error AfilePrepareRes
+        fix_div g3_vec_mag)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${sym}")
 endforeach()
 # Keep a crash report for the next run (port/crashlog.c), and log the

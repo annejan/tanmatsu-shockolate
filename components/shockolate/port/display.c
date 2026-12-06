@@ -354,19 +354,30 @@ static void present_now(const uint16_t* picture) {
 
 // The present task: it scales, rotates and flips one picture while the game
 // renders the next one.
-static TaskHandle_t      present_task    = NULL;
-static SemaphoreHandle_t present_idle    = NULL;
-static const uint16_t*   present_picture = NULL;
+static TaskHandle_t       present_task    = NULL;
+static SemaphoreHandle_t  present_idle    = NULL;
+static uint16_t*          present_picture = NULL;
+static display_render_fn  present_render  = NULL;
+static void*              present_arg     = NULL;
 
 static void present_task_entry(void* arg) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        // The render runs before present_now() waits for the last flip to
+        // settle, so the two overlap.
+        if (present_render != NULL) {
+            present_render(present_picture, present_arg);
+        }
         present_now(present_picture);
         xSemaphoreGive(present_idle);
     }
 }
 
 void display_present_async(const uint16_t* picture) {
+    display_present_render_async((uint16_t*)picture, NULL, NULL);
+}
+
+void display_present_render_async(uint16_t* picture, display_render_fn render, void* arg) {
     if (present_task == NULL) {
         present_idle = xSemaphoreCreateBinary();
         if (present_idle == NULL ||
@@ -377,6 +388,9 @@ void display_present_async(const uint16_t* picture) {
                 present_idle = NULL;
             }
             present_task = NULL;
+            if (render != NULL) {
+                render(picture, arg);
+            }
             present_now(picture);
             return;
         }
@@ -385,6 +399,8 @@ void display_present_async(const uint16_t* picture) {
 
     xSemaphoreTake(present_idle, portMAX_DELAY);  // the previous picture is done
     present_picture = picture;
+    present_render  = render;
+    present_arg     = arg;
     xTaskNotifyGive(present_task);
 }
 

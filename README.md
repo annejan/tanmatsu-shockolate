@@ -35,6 +35,17 @@ needed for those languages. Without them, the data is about 113 MB.
 The game keeps its settings (`prefs.txt`, `keybinds.txt`) and saved games in
 `/shock`.
 
+## Known issues
+
+- **The ending movie may not fit in memory.** The port loads a whole movie
+  file into PSRAM before it plays it (`port/movie_tanmatsu.c`). The ending
+  movie, `SVGAEND.RES`, is about 4.5 MB, and the largest free block of PSRAM
+  measured during play was 4.1 to 6.4 MB. If the block is too small, the
+  ending does not play, and the game can go back to the launcher or crash.
+  Nobody has tested this yet, because you must finish the game to see it.
+  Keep a saved game near the end. The fix is to stream the movie from the
+  SD card.
+
 ## Controls
 
 System Shock is played with a mouse and the keyboard. Plug a USB mouse into
@@ -97,15 +108,18 @@ music synthesizer's instrument bank data.
 - Shockolate is written for SDL2 and SDL_mixer. `shim/SDL.h` and
   `shim/SDL_mixer.h` declare the part of them that the engine uses, and
   `port/` implements it on the badge:
-  - `sdl_video.c` turns the game's 8-bit picture into RGB565 with its
-    palette, on the P4's Pixel Processing Accelerator (PPA): a blend with
-    L8 input through a colour table. ESP-IDF's driver has no API for that,
-    so `components/esp_driver_ppa` is a copy of it with one added call
-    (from the Descent port). That takes 6 ms a frame at 640×480, against
-    14 ms for the CPU loop that stays as the fallback. `display.c` (from
-    [tanmatsu-lara](https://github.com/annejan/tanmatsu-lara)) scales it onto
-    the 800×480 panel with the P4's Pixel Processing Accelerator, on the
-    second core. 640×480 fills the height of the panel.
+  - `sdl_video.c` copies the game's 8-bit picture with the GDMA (3 ms a
+    frame at 640×480), and the game goes on with the next frame. On the
+    second core, the P4's Pixel Processing Accelerator (PPA) turns the copy
+    into RGB565 with its palette: a blend with L8 input through a colour
+    table. ESP-IDF's driver has no API for that, so
+    `components/esp_driver_ppa` is a copy of it with one added call (from
+    the Descent port). A CPU loop (14 ms a frame) stays as the fallback.
+    `display.c` (from [tanmatsu-lara](https://github.com/annejan/tanmatsu-lara))
+    then scales the picture onto the 800×480 panel with the PPA, on the same
+    core. 640×480 fills the height of the panel.
+  - `fastmath.c` has faster versions of two engine functions that give
+    exactly the same results: `fix_div()` and `g3_vec_mag()`.
   - `sdl_input.c` makes SDL key and mouse events from the badge's keyboard
     and a USB mouse (`main/usb_mouse.c` and `components/badge_hid`, from
     tanmatsu-lara), and lets the arrow keys and space bars stand in for the

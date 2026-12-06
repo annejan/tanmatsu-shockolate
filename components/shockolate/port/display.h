@@ -31,6 +31,11 @@ void display_present(const uint16_t* picture);
 /// returns or the next display_present_async() call has returned.
 void display_present_async(const uint16_t* picture);
 
+/// Makes the picture on the present task, before it goes to the panel.
+typedef void (*display_render_fn)(uint16_t* picture, void* arg);
+/// As display_present_async(), but render(picture, arg) first fills the
+/// picture on the present task (core 1).
+void display_present_render_async(uint16_t* picture, display_render_fn render, void* arg);
 /// Wait until the picture from display_present_async() is on the panel.
 void display_present_wait(void);
 

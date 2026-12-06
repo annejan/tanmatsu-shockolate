@@ -24,10 +24,13 @@
 #include "crashlog.h"
 #include "display.h"
 #include "driver/ppa.h"
+#include "esp_async_memcpy.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "shock_tanmatsu.h"
 
 static char const TAG[] = "sdl_video";
@@ -61,6 +64,20 @@ static uint32_t           clut[256];
 // about half the time of convert(). convert() stays as the fallback.
 static ppa_client_handle_t blend_client;
 static bool                blend_failed;
+// The snapshot path: core 0 copies the game's 8-bit picture into snap and
+// goes on with the next frame. Core 1 turns it into RGB565 with the PPA,
+// then scales it onto the panel (present_frame()).
+static uint8_t*              snap;
+static SemaphoreHandle_t     snap_free;  // core 1 has read snap
+static async_memcpy_handle_t snap_dma;
+static SemaphoreHandle_t     snap_copied;
+static bool                  snap_dma_failed;
+static uint32_t DRAM_ATTR    blend_clut[256];  // the table of the frame core 1 converts
+static struct {
+    int      w, h, pitch;
+    uint32_t clut[256];
+    char     fps[16];
+} frame;
 static SDL_Palette*       lut_palette;
 static Uint32             lut_version = ~0u;
 
@@ -166,6 +183,12 @@ int SDL_RenderCopy(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect*
     return 0;
 }
 
+// A surface row is a multiple of 4 bytes (new_surface()), and the DMA wants
+// whole 64-byte cache lines.
+static size_t snap_size(int w, int h) {
+    return (((size_t)((w + 3) & ~3) * h) + 63) & ~(size_t)63;
+}
+
 static bool set_picture_size(int w, int h) {
     if (pictures[0] != NULL && w == picture_w && h == picture_h) {
         return true;
@@ -173,11 +196,26 @@ static bool set_picture_size(int w, int h) {
     if (picture_w != 0) {
         display_present_wait();
     }
+    // The snapshot path (present_frame()) needs one picture, the CPU
+    // fallback two.
     for (int i = 0; i < 2; i++) {
         heap_caps_free(pictures[i]);
+        pictures[i] = NULL;
+    }
+    heap_caps_free(snap);
+    snap = NULL;
+    for (int i = 0; i < (blend_failed ? 2 : 1); i++) {
         pictures[i] = display_alloc_buffer(w, h);
         if (pictures[i] == NULL) {
             ESP_LOGE(TAG, "No memory for a %dx%d picture", w, h);
+            return false;
+        }
+    }
+    picture_index = 0;
+    if (!blend_failed) {
+        snap = heap_caps_aligned_calloc(64, 1, snap_size(w, h), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (snap == NULL) {
+            ESP_LOGE(TAG, "No memory for a %dx%d snapshot", w, h);
             return false;
         }
     }
@@ -219,11 +257,12 @@ static void IRAM_ATTR convert(uint16_t* out, const uint8_t* in, int w, int h, in
 }
 
 // The 8-bit picture to RGB565 by the PPA. The blend reads the picture as
-// both background and foreground, through clut[], with the foreground
+// both background and foreground, through the table, with the foreground
 // opaque, so the output is the picture itself. The driver writes back the
 // input and invalidates the output in the cache. Returns false if the PPA
-// cannot do it, and then it is not tried again.
-static bool blend_convert(uint16_t* out, const SDL_Surface* s) {
+// cannot do it, and then it is not tried again. The table must be in
+// internal RAM: the driver may load it from an interrupt.
+static bool blend_convert(uint16_t* out, const uint8_t* pixels, int w, int h, int pitch, const uint32_t* table) {
     if (blend_failed) {
         return false;
     }
@@ -239,12 +278,12 @@ static bool blend_convert(uint16_t* out, const SDL_Surface* s) {
         }
     }
     const ppa_in_pic_blk_config_t in = {
-        .buffer   = s->pixels,
-        .pic_w    = (uint32_t)s->pitch,  // one byte per pixel: the row length in memory
-        .pic_h    = (uint32_t)s->h,
-        .block_w  = (uint32_t)s->w,
-        .block_h  = (uint32_t)s->h,
-        .blend_cm = PPA_BLEND_COLOR_MODE_A8,  // read as L8 through clut[]
+        .buffer   = pixels,
+        .pic_w    = (uint32_t)pitch,  // one byte per pixel: the row length in memory
+        .pic_h    = (uint32_t)h,
+        .block_w  = (uint32_t)w,
+        .block_h  = (uint32_t)h,
+        .blend_cm = PPA_BLEND_COLOR_MODE_A8,  // read as L8 through the table
     };
     const ppa_blend_oper_config_t op = {
         .in_bg = in,
@@ -252,9 +291,9 @@ static bool blend_convert(uint16_t* out, const SDL_Surface* s) {
         .out =
             {
                 .buffer      = out,
-                .buffer_size = ((size_t)s->w * s->h * 2 + 63) & ~(size_t)63,  // as display_alloc_buffer()
-                .pic_w       = (uint32_t)s->w,
-                .pic_h       = (uint32_t)s->h,
+                .buffer_size = ((size_t)w * h * 2 + 63) & ~(size_t)63,  // as display_alloc_buffer()
+                .pic_w       = (uint32_t)w,
+                .pic_h       = (uint32_t)h,
                 .blend_cm    = PPA_BLEND_COLOR_MODE_RGB565,
             },
         .bg_alpha_update_mode = PPA_ALPHA_FIX_VALUE,
@@ -263,7 +302,7 @@ static bool blend_convert(uint16_t* out, const SDL_Surface* s) {
         .fg_alpha_fix_val     = 255,
         .mode                 = PPA_TRANS_MODE_BLOCKING,
     };
-    ppa_blend_set_l8_clut(clut);
+    ppa_blend_set_l8_clut(table);
     esp_err_t res = ppa_do_blend(blend_client, &op);
     ppa_blend_set_l8_clut(NULL);
     if (res != ESP_OK) {
@@ -274,6 +313,17 @@ static bool blend_convert(uint16_t* out, const SDL_Surface* s) {
         return false;
     }
     return true;
+}
+
+// ARGB8888 to RGB565 as update_lut() does it, for the rare frames that the
+// PPA cannot convert on core 1.
+static void convert_with_table(uint16_t* out, const uint8_t* in, int w, int h, int pitch, const uint32_t* table) {
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint32_t c   = table[in[y * pitch + x]];
+            out[y * w + x] = (uint16_t)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F));
+        }
+    }
 }
 
 // Frame rate: Alt+F2 shows it in the corner (port/sdl_input.c), and a debug
@@ -287,6 +337,7 @@ static int     shown_frames, logged_frames;
 // the game itself (from one present to the next), the colour conversion, and
 // waiting for the previous picture to be on the panel.
 static int64_t last_present_end, time_game, time_convert, time_wait;
+static int64_t last_snapshot_us;  // how long the copy of the last frame took
 
 void shock_video_toggle_fps(void) {
     show_fps = !show_fps;
@@ -356,6 +407,113 @@ static void count_frame(void) {
 #endif
 }
 
+static bool IRAM_ATTR snap_copy_done(async_memcpy_handle_t mcp, async_memcpy_event_t* event, void* arg) {
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(snap_copied, &woken);
+    return woken == pdTRUE;
+}
+
+// Copy the game's picture into snap. With the GDMA that takes less of core 0
+// than memcpy(), and does not push the game's textures out of the cache.
+static void snapshot(const SDL_Surface* s) {
+    size_t n = (size_t)s->pitch * s->h;
+    if (!snap_dma_failed && snap_dma == NULL) {
+        const async_memcpy_config_t config = {
+            .backlog        = 1,
+            .dma_burst_size = 64,
+        };
+        snap_copied = xSemaphoreCreateBinary();
+        if (snap_copied == NULL || esp_async_memcpy_install_gdma_axi(&config, &snap_dma) != ESP_OK) {
+            ESP_LOGW(TAG, "No GDMA copy, copying the picture with the CPU");
+            snap_dma        = NULL;
+            snap_dma_failed = true;
+        }
+    }
+    if (snap_dma != NULL && (n & 63) == 0 && ((uintptr_t)s->pixels & 63) == 0) {
+        esp_err_t res = esp_async_memcpy(snap_dma, snap, s->pixels, n, snap_copy_done, NULL);
+        if (res == ESP_OK) {
+            if (xSemaphoreTake(snap_copied, pdMS_TO_TICKS(100)) == pdTRUE) {
+                return;
+            }
+            // The copy may still run, but it writes the same bytes.
+            ESP_LOGW(TAG, "GDMA copy timed out, copying the picture with the CPU");
+        } else {
+            ESP_LOGW(TAG, "GDMA copy failed (%s), copying the picture with the CPU", esp_err_to_name(res));
+        }
+        snap_dma_failed = true;  // the driver stays installed, unused
+        snap_dma        = NULL;
+    }
+    memcpy(snap, s->pixels, n);
+}
+
+// On core 1, before the picture is scaled onto the panel.
+static void render_frame(uint16_t* picture, void* arg) {
+    (void)arg;
+    int  w = frame.w, h = frame.h;
+    char fps[sizeof(frame.fps)];
+    memcpy(blend_clut, frame.clut, sizeof(blend_clut));
+    memcpy(fps, frame.fps, sizeof(fps));
+    if (!blend_convert(picture, snap, w, h, frame.pitch, blend_clut)) {
+        convert_with_table(picture, snap, w, h, frame.pitch, blend_clut);
+    }
+#ifndef SHOCK_RELEASE
+    // Once: the PPA must give exactly what the CPU loop gives.
+    static bool checked;
+    if (!checked && !blend_failed) {
+        checked       = true;
+        uint16_t* ref = heap_caps_malloc((size_t)w * h * 2, MALLOC_CAP_SPIRAM);
+        if (ref != NULL) {
+            convert_with_table(ref, snap, w, h, frame.pitch, blend_clut);
+            int bad = 0;
+            for (int i = 0; i < w * h; i++) {
+                bad += ref[i] != picture[i];
+            }
+            ESP_LOGI(TAG, "PPA L8 against the CPU: %d of %d pixels differ", bad, w * h);
+            heap_caps_free(ref);
+        }
+    }
+#endif
+    xSemaphoreGive(snap_free);  // core 0 may copy the next frame
+    if (fps[0]) {
+        draw_fps(picture, w, h, fps);
+    }
+}
+
+// The snapshot path. Returns false if it cannot be used.
+static bool present_frame(const SDL_Surface* s) {
+    if (blend_failed || snap == NULL || s->pitch != ((s->w + 3) & ~3)) {
+        return false;
+    }
+    if (snap_free == NULL) {
+        snap_free = xSemaphoreCreateBinary();
+        if (snap_free == NULL) {
+            return false;
+        }
+        xSemaphoreGive(snap_free);
+    }
+    xSemaphoreTake(snap_free, portMAX_DELAY);  // core 1 has converted the previous frame
+    if (blend_failed) {
+        // That frame found that the PPA does not work: from now on, the CPU.
+        xSemaphoreGive(snap_free);
+        return false;
+    }
+    int64_t start = esp_timer_get_time();
+    snapshot(s);
+    last_snapshot_us = esp_timer_get_time() - start;
+    frame.w     = s->w;
+    frame.h     = s->h;
+    frame.pitch = s->pitch;
+    memcpy(frame.clut, clut, sizeof(frame.clut));
+    count_frame();
+    if (show_fps && fps_text[0]) {
+        memcpy(frame.fps, fps_text, sizeof(frame.fps));
+    } else {
+        frame.fps[0] = 0;
+    }
+    display_present_render_async(pictures[0], render_frame, NULL);
+    return true;
+}
+
 void SDL_RenderPresent(SDL_Renderer* renderer) {
     SDL_Surface* s = renderer->source;
     if (s == NULL || s->format->palette == NULL) {
@@ -365,17 +523,33 @@ void SDL_RenderPresent(SDL_Renderer* renderer) {
         return;
     }
     update_lut(s->format->palette);
-    uint16_t* picture = pictures[picture_index];
-    int64_t   t0      = esp_timer_get_time();
-    if (!blend_convert(picture, s)) {
+    int64_t t0 = esp_timer_get_time();
+    int64_t t1;
+    if (present_frame(s)) {
+        // The copy counts as the conversion; the rest waited for core 1.
+        t1 = t0 + last_snapshot_us;
+    } else {
+        if (pictures[1] == NULL) {
+            // The fallback after the PPA failed: two pictures, converted here.
+            display_present_wait();
+            heap_caps_free(snap);
+            snap        = NULL;
+            pictures[1] = display_alloc_buffer(s->w, s->h);
+            if (pictures[1] == NULL) {
+                ESP_LOGE(TAG, "No memory for a second picture");
+                return;
+            }
+        }
+        uint16_t* picture = pictures[picture_index];
         convert(picture, s->pixels, s->w, s->h, s->pitch);
+        count_frame();
+        if (show_fps && fps_text[0]) {
+            draw_fps(picture, s->w, s->h, fps_text);
+        }
+        t1 = esp_timer_get_time();
+        display_present_async(picture);
+        picture_index ^= 1;
     }
-    count_frame();
-    if (show_fps && fps_text[0]) {
-        draw_fps(picture, s->w, s->h, fps_text);
-    }
-    int64_t t1 = esp_timer_get_time();
-    display_present_async(picture);
     int64_t t2 = esp_timer_get_time();
     if (last_present_end != 0) {
         time_game += t0 - last_present_end;
@@ -383,7 +557,6 @@ void SDL_RenderPresent(SDL_Renderer* renderer) {
     time_convert += t1 - t0;
     time_wait += t2 - t1;
     last_present_end = t2;
-    picture_index ^= 1;
     crashlog_progress();
 }
 
@@ -435,8 +608,9 @@ static SDL_Surface* new_surface(void* pixels, int w, int h, int depth, int pitch
     s->pitch         = pitch;
     if (pixels == NULL) {
         // Rows of a multiple of 4 bytes, for convert().
+        // Cache-line aligned, for the GDMA copy in snapshot().
         s->pitch  = (w + 3) & ~3;
-        s->pixels = heap_caps_calloc(1, s->pitch * h, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s->pixels = heap_caps_aligned_calloc(64, 1, s->pitch * h, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s->flags  = 1;  // we own the pixels
         if (s->pixels == NULL) {
             free(f);
