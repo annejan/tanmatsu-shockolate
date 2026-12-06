@@ -95,6 +95,7 @@ mouse_report_t parse_mouse_report(const uint8_t* const data, const int length, c
         // A report for some other part of the device, a battery level or a media key
         return report;
     }
+    report.valid = true;
 
     for (uint16_t button = 0; button < layout->button_count && button < MOUSE_BUTTONS; button++) {
         if (hid_layout_read_button(body, left, layout, button)) {
@@ -209,19 +210,27 @@ esp_err_t decode_descriptor_register_driver(const uint8_t* const desc, const int
     if (HID_PROTOCOL_MOUSE == proto) {
         ESP_LOGI(TAG, "Mouse driver analysing");
         ESP_LOG_BUFFER_HEX(TAG, desc, desc_len);
-        if (hid_layout_parse(desc, (size_t)desc_len, &mouse_layout)) {
-            log_mouse_layout(&mouse_layout);
-        } else {
+        // Parse into a copy, and keep the layout in use when this one does not parse.
+        // Static: too big for the stack of the task that calls this.
+        static hid_layout_t parsed;
+        if (!hid_layout_parse(desc, (size_t)desc_len, &parsed)) {
             ESP_LOGW(TAG, "Could not parse mouse layout");
+            return ESP_ERR_NOT_SUPPORTED;
         }
+        mouse_layout = parsed;
+        log_mouse_layout(&mouse_layout);
         return ESP_OK;
     }
 
     ESP_LOGI(TAG, "Gamepad driver analysing");
     ESP_LOG_BUFFER_HEX(TAG, desc, desc_len);
-    if (!hid_gamepad_open(&gamepad, desc, (size_t)desc_len, vid, pid)) {
-        ESP_LOGW(TAG, "Could not identify gamepad-compatible descriptor");
+    // Open into a copy: the second interface of a keyboard or a mouse (media keys) is not a pad,
+    // and must not take the layout of a pad that is already connected.
+    static hid_gamepad_t opened;  // static: too big for the stack of the task that calls this
+    if (!hid_gamepad_open(&opened, desc, (size_t)desc_len, vid, pid)) {
+        ESP_LOGI(TAG, "Not a gamepad-compatible descriptor");
+        return ESP_ERR_NOT_SUPPORTED;
     }
-
+    gamepad = opened;
     return ESP_OK;
 }

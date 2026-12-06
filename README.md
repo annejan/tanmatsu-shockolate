@@ -122,8 +122,8 @@ music synthesizer's instrument bank data.
     exactly the same results: `fix_div()` and `g3_vec_mag()`.
   - `sdl_input.c` makes SDL key and mouse events from the badge's keyboard
     and a USB mouse (`main/usb_mouse.c` and `components/badge_hid`, from
-    tanmatsu-lara), and lets the arrow keys and space bars stand in for the
-    mouse.
+    [tanmatsu-descent](https://github.com/annejan/tanmatsu-descent)), and
+    lets the arrow keys and space bars stand in for the mouse.
   - `sdl_audio.c` mixes the sound effects (Creative VOC files), the music
     and the speech of the movies and audio logs into one 48000 Hz stream.
     `audio.c` sends it to the codec.

@@ -99,6 +99,9 @@ typedef struct {
     /// Horizontal wheel. Mice report it through Consumer AC Pan, which is not parsed yet, so
     /// this reads zero for now.
     int8_t  tilt;
+    /// False for a report that is not the mouse's own (another report ID: a battery level, a
+    /// media key), which says nothing about the buttons
+    bool    valid;
 } mouse_report_t;
 
 /// @brief Decode one report with the layout that was worked out when the device connected

@@ -54,8 +54,10 @@ static void usb_mouse_task(void* arg) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10));
 
+        // Take the mouse's latched presses and releases too, so a click
+        // shorter than the 10 ms between polls is not lost.
         badge_hid_state_t state;
-        badge_hid_get_state(&state);
+        badge_hid_take_state(&state, true, false);
 
         // Once a second: log when what the USB host sees changes.
         if (++ticks % 100 == 0) {
@@ -68,7 +70,9 @@ static void usb_mouse_task(void* arg) {
                 last_connected = state.device_connected;
             }
         }
-        if (!state.mouse_seen || state.sequence == sequence) {
+        uint8_t pressed  = state.mouse_pressed & 0x07;
+        uint8_t released = state.mouse_released & 0x07;
+        if (!state.mouse_seen || (state.sequence == sequence && (pressed | released) == 0)) {
             continue;
         }
         sequence = state.sequence;
@@ -96,14 +100,26 @@ static void usb_mouse_task(void* arg) {
         }
 
         // button1 is left, button2 right, button3 middle; the game counts 0, 1, 2.
-        uint8_t now     = state.mouse.buttons.val & 0x07;
-        uint8_t changed = now ^ buttons;
+        // A release (perhaps followed by a new press), a press, and a tap
+        // (press and release) between two polls all reach the game in order.
+        uint8_t now = state.mouse.buttons.val & 0x07;
         for (int b = 0; b < 3; b++) {
-            if (changed & (1 << b)) {
-                shock_input_mouse_button(b, (now >> b) & 1);
+            uint8_t bit  = 1 << b;
+            bool    down = buttons & bit;
+            if (down && (released & bit)) {
+                shock_input_mouse_button(b, false);
+                down = false;
             }
+            if (!down && ((pressed | now) & bit)) {
+                shock_input_mouse_button(b, true);
+                down = true;
+            }
+            if (down && !(now & bit)) {
+                shock_input_mouse_button(b, false);
+                down = false;
+            }
+            buttons = down ? (buttons | bit) : (buttons & ~bit);
         }
-        buttons = now;
     }
 }
 
