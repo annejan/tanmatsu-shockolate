@@ -54,6 +54,7 @@ set(port_srcs
     port/movie_tanmatsu.c
     port/profiler.c
     port/fastmath.c
+    port/fastmap.c
 )
 
 idf_component_register(
@@ -120,20 +121,27 @@ set(engine_opts
     -U__UINT32_TYPE__ "-D__UINT32_TYPE__=unsigned int"
     "$<$<COMPILE_LANGUAGE:C>:-Dfgetc=getc_unlocked;-Dfputc=putc_unlocked>"
 )
-set_source_files_properties(${engine_srcs} PROPERTIES COMPILE_OPTIONS "${engine_opts}")
+# fix_mul() and fix_mul_asm_safe() inline (port/fix_inline.h), except in fix.c,
+# which keeps the out-of-line definitions.
+set(fix_inline -include ${CMAKE_CURRENT_LIST_DIR}/port/fix_inline.h)
+set_source_files_properties(${engine_srcs} PROPERTIES COMPILE_OPTIONS "${engine_opts};${fix_inline}")
 # Port code that uses the engine's own headers is built like the engine.
-set_source_files_properties(port/movie_tanmatsu.c port/fastmath.c PROPERTIES COMPILE_OPTIONS "${engine_opts}")
+set_source_files_properties(port/movie_tanmatsu.c port/fastmath.c port/fastmap.c PROPERTIES COMPILE_OPTIONS "${engine_opts}")
 # Upstream builds the game and Mac sources with a precompiled header, and some of
 # them rely on what it includes.
 set_source_files_properties(${game_srcs} ${mac_srcs} PROPERTIES COMPILE_OPTIONS
-    "${engine_opts};-include;${SS_SRC}/GameSrc/Headers/precompiled.h")
+    "${engine_opts};${fix_inline};-include;${SS_SRC}/GameSrc/Headers/precompiled.h")
+set_source_files_properties(${SS_SRC}/Libraries/FIX/Source/fix.c PROPERTIES COMPILE_OPTIONS "${engine_opts}")
 
 # exit() and critical_error() go back to the launcher, and relative paths are taken from the
 # game folder on the SD card (port/shock_tanmatsu.c). Movies are opened with one
 # copy in memory (port/movie_tanmatsu.c). fix_div() and g3_vec_mag() get exact
-# faster versions (port/fastmath.c).
+# faster versions (port/fastmath.c), and the lit wall and floor texture mappers
+# exact faster loops (port/fastmap.c, through their init functions).
 foreach(sym exit fopen open opendir stat access unlink remove rename mkdir critical_error AfilePrepareRes
-        fix_div g3_vec_mag)
+        fix_div fix_mul_div fix_div_16_16_3 fix_sqrt g3_vec_mag g3_vec_normalize
+        gri_opaque_lit_wall1d_umap_init gri_opaque_lit_wall_umap_init gri_trans_lit_wall_umap_init
+        gri_opaque_lit_floor_umap_init gri_trans_lit_floor_umap_init)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${sym}")
 endforeach()
 # Keep a crash report for the next run (port/crashlog.c), and log the
