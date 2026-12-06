@@ -11,6 +11,8 @@
 #include "bsp/input.h"
 #include "bsp/storage.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
+#include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -115,6 +117,15 @@ void app_main(void) {
                 .num_fbs                = 2,  // the PPA draws into one while the other is on screen
             },
     };
+#if CONFIG_PM_ENABLE
+    // A game wants the CPU at full speed all the time, not scaled down by
+    // dynamic frequency scaling (as in tanmatsu-lara and the Graceloader).
+    esp_pm_lock_handle_t pm_lock = NULL;
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "shock", &pm_lock) == ESP_OK) {
+        esp_pm_lock_acquire(pm_lock);
+    }
+#endif
+
     res = bsp_device_initialize(&bsp_configuration);
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize BSP: %s", esp_err_to_name(res));
@@ -142,6 +153,10 @@ void app_main(void) {
     }
 
     show_screen("Loading...", "Leave the game with Quit in the main menu");
+    // The USB HID host logs every gamepad report, about 45 lines a second
+    // (as found in tanmatsu-lara): only its warnings.
+    esp_log_level_set("BADGE_HID_HOST", ESP_LOG_WARN);
+    esp_log_level_set("BADGE_HID_DRIVER", ESP_LOG_WARN);
     shock_tanmatsu_start();
     usb_mouse_start();
 }

@@ -1,8 +1,14 @@
-# The DOSBox OPL3 emulator renders every sample of the music: run it from
-# IRAM, so that it does not compete with the game for the flash cache.
+# The music is rendered sample by sample: run the DOSBox OPL3 emulator and
+# the player code that drives it from IRAM, so that they do not compete with
+# the game for the flash cache. The MIDI file sequencer (65 KB, run once per
+# event) and the instrument banks stay in flash.
 
 [mapping:adlmidi]
 archive: libadlmidi.a
 entries:
     dbopl (noflash)
     dosbox_opl3 (noflash)
+    adlmidi (noflash_text)
+    adlmidi_midiplay (noflash_text)
+    adlmidi_opl3 (noflash_text)
+    adlmidi_private (noflash_text)

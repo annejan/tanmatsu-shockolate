@@ -77,3 +77,12 @@ path = "components/badge_hid/**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2025 Badge.Team"
 SPDX-License-Identifier = "MIT"
+
+# ESP-IDF v6.0.2's PPA driver, with L8 blend input added by the Descent port
+# (components/esp_driver_ppa/src/ppa_blend.c). Its sources carry their own
+# SPDX headers.
+[[annotations]]
+path = "components/esp_driver_ppa/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2023-2026 Espressif Systems (Shanghai) CO LTD"
+SPDX-License-Identifier = "Apache-2.0"

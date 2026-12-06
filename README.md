@@ -78,7 +78,12 @@ Use `DEVICE=konsool` for the Konsool.
 This is the debug build. It writes a log to `/sd/shock/log.txt`, with the
 frame rate every 5 seconds, and after a crash or a hang it writes a report to
 the log of the next run. The engine's own messages go to
-`/sd/shock/engine.txt`. Add
+`/sd/shock/engine.txt`.
+
+The debug build also samples which code the game's core runs, 1000 times a
+second, into `/sd/shock/profile.bin` (`port/profiler.c`): 32-bit
+little-endian addresses. Turn them into function names with
+`riscv32-esp-elf-addr2line -f -e build/tanmatsu/application.elf`. Add
 `RELEASE=1` to `make build` and `make install` for the release build, which
 leaves all that out (in `build/<device>-release`).
 
@@ -93,7 +98,11 @@ music synthesizer's instrument bank data.
   `shim/SDL_mixer.h` declare the part of them that the engine uses, and
   `port/` implements it on the badge:
   - `sdl_video.c` turns the game's 8-bit picture into RGB565 with its
-    palette. `display.c` (from
+    palette, on the P4's Pixel Processing Accelerator (PPA): a blend with
+    L8 input through a colour table. ESP-IDF's driver has no API for that,
+    so `components/esp_driver_ppa` is a copy of it with one added call
+    (from the Descent port). That takes 6 ms a frame at 640×480, against
+    14 ms for the CPU loop that stays as the fallback. `display.c` (from
     [tanmatsu-lara](https://github.com/annejan/tanmatsu-lara)) scales it onto
     the 800×480 panel with the P4's Pixel Processing Accelerator, on the
     second core. 640×480 fills the height of the panel.

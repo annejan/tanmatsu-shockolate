@@ -16,9 +16,14 @@
 # gen_adldata, built for the host. adl_setBank() keeps taking the original
 # bank numbers (adlmidi_tanmatsu.c maps them).
 #
-# The emulator's sample generation runs from IRAM, so it does not compete
-# with the game for the flash cache. Turn that off with
+# The emulator's sample generation runs from IRAM, and the emulated chips
+# live in internal RAM (adlmidi_internal_new.h), so neither competes with
+# the game for the flash and PSRAM cache. Turn that off with
 #   idf_build_set_property(ADLMIDI_IRAM OFF)
+#
+# adl_setRunAtPcmRate() is fixed to work in any order (adlmidi_pcm_rate.c).
+# With it, a chip runs at the player's sample rate instead of its own
+# 49716 Hz: adl_init(22050) then costs less than half of the CPU time.
 #
 # Smaller builds:
 #   idf_build_set_property(ADLMIDI_SEQUENCER OFF)
@@ -140,6 +145,7 @@ set(srcs
     ${A}/src/models/model_oconnell.c
     ${A}/src/models/model_win9x.c
     ${inst_db}
+    adlmidi_pcm_rate.c
 )
 
 set(public_defs "")
@@ -156,6 +162,7 @@ endif()
 set(ldfragments "")
 if(adlmidi_iram)
     set(ldfragments linker.lf)
+    list(APPEND extra_srcs adlmidi_alloc.cpp)
 endif()
 
 idf_component_register(
@@ -179,12 +186,18 @@ target_compile_definitions(${COMPONENT_LIB}
         ${extra_defs}
 )
 target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -w)
-# libADLMIDI throws std::bad_alloc when a list cannot grow. It compiles only
-# with exceptions; in an app built without them (CONFIG_COMPILER_CXX_EXCEPTIONS
-# off), ESP-IDF's __cxa_throw stub aborts instead, which is what an out of
-# memory here should do anyway.
+if(adlmidi_iram)
+    # The files that create the chips allocate them in internal RAM.
+    set_property(SOURCE ${A}/src/adlmidi_opl3.cpp ${A}/src/chips/dosbox_opl3.cpp APPEND PROPERTY
+        COMPILE_OPTIONS -include ${CMAKE_CURRENT_LIST_DIR}/adlmidi_internal_new.h)
+endif()
+# libADLMIDI throws std::bad_alloc (structures/pl_list.tcc), so it needs
+# exceptions even in an app without CONFIG_COMPILER_CXX_EXCEPTIONS. There,
+# ESP-IDF's __cxa_throw aborts, which is fine for running out of memory.
 target_compile_options(${COMPONENT_LIB} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
 
+# adl_setRunAtPcmRate() works in any order (adlmidi_pcm_rate.c).
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=adl_setRunAtPcmRate")
 if(adlmidi_banks)
     # adl_setBank() takes libADLMIDI's bank numbers (adlmidi_tanmatsu.c).
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=adl_setBank")

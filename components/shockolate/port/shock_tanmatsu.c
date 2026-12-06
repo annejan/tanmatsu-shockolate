@@ -20,11 +20,13 @@
 #include "crashlog.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_private/esp_clk.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include "profiler.h"
 #include "sdlog.h"
 
 static const char TAG[] = "shock";
@@ -65,6 +67,7 @@ static void game_task(void* arg) {
     if (engine_log != NULL) {
         log_set_fp(engine_log);
     }
+    profiler_start();  // on this task's core, the game's
 #endif
     ESP_LOGI(TAG, "Starting System Shock, data in %s", SHOCK_DATA_DIR);
     int result = main(1, argv);
@@ -101,7 +104,8 @@ static void heartbeat_task(void* arg) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         ESP_LOGI(TAG,
-                 "alive: internal %u free (largest %u), PSRAM %u free (largest %u), game stack %u words left",
+                 "alive: CPU %d MHz, internal %u free (largest %u), PSRAM %u free (largest %u), game stack %u words left",
+                 esp_clk_cpu_freq() / 1000000,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -109,6 +113,7 @@ static void heartbeat_task(void* arg) {
                  game_handle ? (unsigned)uxTaskGetStackHighWaterMark(game_handle) : 0u);
         sdlog_sync();
         engine_log_sync();
+        profiler_flush();
     }
 }
 #endif
@@ -139,6 +144,7 @@ void shock_tanmatsu_quit(void) {
     fflush(stderr);
 #ifndef SHOCK_RELEASE
     engine_log_sync();
+    profiler_flush();
 #endif
     sdlog_stop();
     bsp_device_restart_to_launcher();

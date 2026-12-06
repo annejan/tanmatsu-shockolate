@@ -23,6 +23,7 @@
 
 #include "crashlog.h"
 #include "display.h"
+#include "driver/ppa.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -53,6 +54,13 @@ static int       picture_index;
 static int       picture_w, picture_h;
 
 static uint16_t DRAM_ATTR lut[256];
+// The same palette as ARGB8888, for the PPA (blend_convert())
+static uint32_t           clut[256];
+// The PPA's blending engine turns the 8-bit picture into RGB565 through
+// clut[] (L8 input, components/esp_driver_ppa from the Descent port), in
+// about half the time of convert(). convert() stays as the fallback.
+static ppa_client_handle_t blend_client;
+static bool                blend_failed;
 static SDL_Palette*       lut_palette;
 static Uint32             lut_version = ~0u;
 
@@ -191,6 +199,7 @@ static void update_lut(SDL_Palette* palette) {
     for (int i = 0; i < 256; i++) {
         SDL_Color c = palette->colors[i];
         lut[i]      = (uint16_t)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+        clut[i]     = 0xFF000000u | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
     }
     lut_palette = palette;
     lut_version = palette->version;
@@ -209,6 +218,64 @@ static void IRAM_ATTR convert(uint16_t* out, const uint8_t* in, int w, int h, in
     }
 }
 
+// The 8-bit picture to RGB565 by the PPA. The blend reads the picture as
+// both background and foreground, through clut[], with the foreground
+// opaque, so the output is the picture itself. The driver writes back the
+// input and invalidates the output in the cache. Returns false if the PPA
+// cannot do it, and then it is not tried again.
+static bool blend_convert(uint16_t* out, const SDL_Surface* s) {
+    if (blend_failed) {
+        return false;
+    }
+    if (blend_client == NULL) {
+        const ppa_client_config_t config = {
+            .oper_type             = PPA_OPERATION_BLEND,
+            .max_pending_trans_num = 1,
+        };
+        if (ppa_register_client(&config, &blend_client) != ESP_OK) {
+            ESP_LOGW(TAG, "No PPA blend client, converting with the CPU");
+            blend_failed = true;
+            return false;
+        }
+    }
+    const ppa_in_pic_blk_config_t in = {
+        .buffer   = s->pixels,
+        .pic_w    = (uint32_t)s->pitch,  // one byte per pixel: the row length in memory
+        .pic_h    = (uint32_t)s->h,
+        .block_w  = (uint32_t)s->w,
+        .block_h  = (uint32_t)s->h,
+        .blend_cm = PPA_BLEND_COLOR_MODE_A8,  // read as L8 through clut[]
+    };
+    const ppa_blend_oper_config_t op = {
+        .in_bg = in,
+        .in_fg = in,
+        .out =
+            {
+                .buffer      = out,
+                .buffer_size = ((size_t)s->w * s->h * 2 + 63) & ~(size_t)63,  // as display_alloc_buffer()
+                .pic_w       = (uint32_t)s->w,
+                .pic_h       = (uint32_t)s->h,
+                .blend_cm    = PPA_BLEND_COLOR_MODE_RGB565,
+            },
+        .bg_alpha_update_mode = PPA_ALPHA_FIX_VALUE,
+        .bg_alpha_fix_val     = 255,
+        .fg_alpha_update_mode = PPA_ALPHA_FIX_VALUE,
+        .fg_alpha_fix_val     = 255,
+        .mode                 = PPA_TRANS_MODE_BLOCKING,
+    };
+    ppa_blend_set_l8_clut(clut);
+    esp_err_t res = ppa_do_blend(blend_client, &op);
+    ppa_blend_set_l8_clut(NULL);
+    if (res != ESP_OK) {
+        ESP_LOGW(TAG, "PPA blend failed (%s), converting with the CPU", esp_err_to_name(res));
+        ppa_unregister_client(blend_client);
+        blend_client = NULL;
+        blend_failed = true;
+        return false;
+    }
+    return true;
+}
+
 // Frame rate: Alt+F2 shows it in the corner (port/sdl_input.c), and a debug
 // build logs it every 5 seconds. As in tanmatsu-lara.
 
@@ -216,6 +283,10 @@ static bool    show_fps;
 static char    fps_text[16];
 static int64_t shown_time, logged_time;
 static int     shown_frames, logged_frames;
+// Where a frame's time goes on the game's core, summed over the log period:
+// the game itself (from one present to the next), the colour conversion, and
+// waiting for the previous picture to be on the panel.
+static int64_t last_present_end, time_game, time_convert, time_wait;
 
 void shock_video_toggle_fps(void) {
     show_fps = !show_fps;
@@ -274,10 +345,13 @@ static void count_frame(void) {
     }
 #ifndef SHOCK_RELEASE
     if (now - logged_time >= 5000000) {
-        ESP_LOGI(TAG, "%.1f fps at %dx%d", logged_frames * 1000000.0 / (double)(now - logged_time), picture_w,
-                 picture_h);
+        double n = logged_frames > 0 ? logged_frames : 1;
+        ESP_LOGI(TAG, "%.1f fps at %dx%d; ms/frame: game %.2f convert %.2f wait %.2f",
+                 logged_frames * 1000000.0 / (double)(now - logged_time), picture_w, picture_h,
+                 time_game / 1000.0 / n, time_convert / 1000.0 / n, time_wait / 1000.0 / n);
         logged_time   = now;
         logged_frames = 0;
+        time_game = time_convert = time_wait = 0;
     }
 #endif
 }
@@ -292,12 +366,23 @@ void SDL_RenderPresent(SDL_Renderer* renderer) {
     }
     update_lut(s->format->palette);
     uint16_t* picture = pictures[picture_index];
-    convert(picture, s->pixels, s->w, s->h, s->pitch);
+    int64_t   t0      = esp_timer_get_time();
+    if (!blend_convert(picture, s)) {
+        convert(picture, s->pixels, s->w, s->h, s->pitch);
+    }
     count_frame();
     if (show_fps && fps_text[0]) {
         draw_fps(picture, s->w, s->h, fps_text);
     }
+    int64_t t1 = esp_timer_get_time();
     display_present_async(picture);
+    int64_t t2 = esp_timer_get_time();
+    if (last_present_end != 0) {
+        time_game += t0 - last_present_end;
+    }
+    time_convert += t1 - t0;
+    time_wait += t2 - t1;
+    last_present_end = t2;
     picture_index ^= 1;
     crashlog_progress();
 }

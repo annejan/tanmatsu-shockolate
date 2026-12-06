@@ -52,6 +52,7 @@ set(port_srcs
     port/sdlog.c
     port/crashlog.c
     port/movie_tanmatsu.c
+    port/profiler.c
 )
 
 idf_component_register(
@@ -86,7 +87,7 @@ idf_component_register(
         ${SS_SRC}/GameSrc/Headers
         ${SS_SRC}/MacSrc
         ${SS_SRC}/MusicSrc
-    PRIV_REQUIRES adlmidi badge-bsp esp_driver_i2s esp_lcd esp_driver_ppa esp_mm esp_timer
+    PRIV_REQUIRES adlmidi badge-bsp esp_driver_gptimer esp_driver_i2s esp_lcd esp_driver_ppa esp_mm esp_timer
     LDFRAGMENTS linker.lf
 )
 
