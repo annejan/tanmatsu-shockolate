@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "bootloader_common.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
@@ -23,7 +24,8 @@
 #include "freertos/task.h"
 #include "riscv/rvruntime-frames.h"
 
-#define CRASH_MAGIC       0x52414b43  // "RAKC"
+#define CRASH_MAGIC       0x52414b43  // "RAKC": crashed, report on the next run
+#define REPORT_MAGIC      0x50414b43  // "CKAP": the run that reports has started
 #define CRASH_STACK_WORDS 48
 
 typedef struct {
@@ -40,7 +42,22 @@ static const char                     TAG[] = "crashlog";
 
 void __real_esp_panic_handler(panic_info_t* info);
 
+// The launcher leaves the app to start in RTC memory, and a restart keeps it.
+// Clearing it makes the next restart go to the launcher (as tanmatsu-lara).
+static void clear_app_slot(void) {
+#if CONFIG_BOOTLOADER_RESERVE_RTC_MEM
+    memset(bootloader_common_get_rtc_retain_mem()->custom, 0, sizeof(uint64_t));
+#endif
+}
+
 void __wrap_esp_panic_handler(panic_info_t* info) {
+    if (record.magic == REPORT_MAGIC || record.magic == CRASH_MAGIC) {
+        // Crashed again before the last crash was in the log: keep that
+        // report, and go to the launcher instead of crashing in a loop.
+        clear_app_slot();
+        __real_esp_panic_handler(info);
+        return;
+    }
     memset(&record, 0, sizeof(record));
     record.core = info->core;
     if (info->reason != NULL) {
@@ -70,11 +87,12 @@ void __wrap_esp_panic_handler(panic_info_t* info) {
     __real_esp_panic_handler(info);
 }
 
-void crashlog_report(void) {
-    if (record.magic != CRASH_MAGIC) {
-        return;
+bool crashlog_report(void) {
+    if (record.magic != CRASH_MAGIC && record.magic != REPORT_MAGIC) {
+        record.magic = 0;  // also clears what RTC memory holds after power-on
+        return false;
     }
-    record.magic = 0;
+    record.magic = REPORT_MAGIC;
 
     ESP_LOGW(TAG, "The previous run crashed: '%s' on core %d in task '%.16s'", record.reason, record.core,
              record.task);
@@ -98,6 +116,11 @@ void crashlog_report(void) {
     if (len > 0) {
         ESP_LOGW(TAG, "Code addresses on the stack:%s", line);
     }
+    return true;
+}
+
+void crashlog_reported(void) {
+    record.magic = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,9 +225,9 @@ void crashlog_watch(void) {
     xTaskCreatePinnedToCore(watch_task, "ra-watch", 3072, NULL, configMAX_PRIORITIES - 2, NULL, 1);
 }
 
-void crashlog_report_stall(void) {
+bool crashlog_report_stall(void) {
     if (stall.magic != STALL_MAGIC) {
-        return;
+        return false;
     }
     stall.magic = 0;
     static const char* states[] = {"running", "ready", "blocked", "suspended", "deleted", "invalid"};
@@ -221,6 +244,7 @@ void crashlog_report_stall(void) {
                  states[t->state < 6 ? t->state : 5], t->core == 0 || t->core == 1 ? t->core : -1,
                  (unsigned long)t->mepc, (unsigned long)t->ra, line);
     }
+    return true;
 }
 
 #endif // SHOCK_RELEASE

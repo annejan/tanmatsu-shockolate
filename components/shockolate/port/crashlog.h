@@ -16,17 +16,25 @@ extern "C" {
 
 #ifdef SHOCK_RELEASE
 // A release build has none of this.
-static inline void crashlog_report(void) {}
-static inline void crashlog_report_stall(void) {}
+static inline bool crashlog_report(void) { return false; }
+static inline bool crashlog_report_stall(void) { return false; }
+static inline void crashlog_reported(void) {}
 static inline void crashlog_watch(void) {}
 static inline void crashlog_progress(void) {}
 static inline void crashlog_pause(bool paused) { (void)paused; }
 #else
 /// Log the report of the previous crash, if there is one, and forget it.
-void crashlog_report(void);
+/// Returns true if there was one. If the app crashes again before it calls
+/// crashlog_reported(), the panic handler clears the app slot, so the next
+/// restart is the launcher instead of another crash.
+bool crashlog_report(void);
 
-/// Log the report of a stall in the previous run, if there is one.
-void crashlog_report_stall(void);
+/// The report is in the log: a crash from now on is a new one.
+void crashlog_reported(void);
+
+/// Log the report of a stall in the previous run, if there is one. Returns
+/// true if there was one.
+bool crashlog_report_stall(void);
 
 /// Start the stall detector: when crashlog_progress() is not called for 30 s,
 /// it records where every task waits and restarts the badge.

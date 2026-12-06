@@ -120,13 +120,23 @@ static void heartbeat_task(void* arg) {
 
 void shock_tanmatsu_start(void) {
     heap_caps_register_failed_alloc_callback(alloc_failed);
-    crashlog_report();
-    crashlog_report_stall();
-    crashlog_watch();
-    esp_reset_reason_t reason = esp_reset_reason();
+    bool               crashed = crashlog_report();
+    bool               stalled = crashlog_report_stall();
+    esp_reset_reason_t reason  = esp_reset_reason();
     if (reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT || reason == ESP_RST_TASK_WDT || reason == ESP_RST_WDT) {
         ESP_LOGW(TAG, "The previous run crashed (reset reason %d)", (int)reason);
+        crashed = true;
     }
+    if (crashed || stalled) {
+        // A crash restarts the app, not the launcher. Go to the launcher, so
+        // that a crash at start-up does not loop and badgelink can reach the
+        // badge (as tanmatsu-lara).
+        ESP_LOGW(TAG, "Going to the launcher after the crash");
+        sdlog_sync();
+        crashlog_reported();
+        shock_tanmatsu_quit();
+    }
+    crashlog_watch();
 
     BaseType_t res = xTaskCreatePinnedToCoreWithCaps(game_task, "shock", GAME_STACK_SIZE, NULL, 5, &game_handle, 0,
                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
