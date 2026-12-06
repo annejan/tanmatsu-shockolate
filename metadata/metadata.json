@@ -1,6 +1,6 @@
 {
   "name": "System Shock",
-  "description": "System Shock (1994) on Shockolate with sound and USB mouse. Bring your own data - copy the res folder of the CD version or the Enhanced Edition to /shock/res on the SD card.",
+  "description": "System Shock (1994) on Shockolate with music and USB mouse. Bring your own data - copy DATA and SOUND of the DOS CD version (GOG Classic Edition) to /shock/res/data and /shock/res/sound on the SD card.",
   "repository_url": "https://github.com/annejan/tanmatsu-shockolate",
   "categories": [
     "games"
