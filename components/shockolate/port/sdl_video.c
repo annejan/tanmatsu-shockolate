@@ -16,6 +16,8 @@
 
 #include "SDL.h"
 
+#include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +26,8 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "shock_tanmatsu.h"
 
 static char const TAG[] = "sdl_video";
 
@@ -205,6 +209,79 @@ static void IRAM_ATTR convert(uint16_t* out, const uint8_t* in, int w, int h, in
     }
 }
 
+// Frame rate: Alt+F2 shows it in the corner (port/sdl_input.c), and a debug
+// build logs it every 5 seconds. As in tanmatsu-lara.
+
+static bool    show_fps;
+static char    fps_text[16];
+static int64_t shown_time, logged_time;
+static int     shown_frames, logged_frames;
+
+void shock_video_toggle_fps(void) {
+    show_fps = !show_fps;
+}
+
+// 3x5 glyphs, one row per entry, most significant of 3 bits on the left
+static const uint8_t fps_font[][5] = {
+    {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 3, 1, 7}, {5, 5, 7, 1, 1},  // 0-4
+    {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7},  // 5-9
+    {0, 0, 0, 0, 2},                                                                      // .
+    {0, 0, 0, 0, 0},                                                                      // space
+};
+
+// Yellow digits on black in the bottom left corner, into the RGB565 picture,
+// so the game's palette does not matter.
+static void draw_fps(uint16_t* picture, int w, int h, const char* text) {
+    int scale = w / 160;  // the same size on the panel at 320x200 and 640x480
+    if (scale < 1) scale = 1;
+    int cell = 4 * scale;
+    int len  = (int)strlen(text);
+    int x0   = 2 * scale;
+    int y0   = h - 7 * scale;
+    for (int y = y0 - scale; y < y0 + 6 * scale && y < h; y++) {
+        for (int x = x0 - scale; x < x0 + len * cell && x < w; x++) {
+            picture[y * w + x] = 0;
+        }
+    }
+    for (int i = 0; i < len; i++) {
+        char c     = text[i];
+        int  glyph = (c >= '0' && c <= '9') ? c - '0' : (c == '.' ? 10 : 11);
+        for (int row = 0; row < 5; row++) {
+            for (int col = 0; col < 3; col++) {
+                if (!(fps_font[glyph][row] & (4 >> col))) continue;
+                for (int dy = 0; dy < scale; dy++) {
+                    uint16_t* out = picture + (y0 + row * scale + dy) * w + x0 + i * cell + col * scale;
+                    for (int dx = 0; dx < scale; dx++) {
+                        out[dx] = 0xFFE0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void count_frame(void) {
+    int64_t now = esp_timer_get_time();
+    if (shown_time == 0) {
+        shown_time = logged_time = now;
+    }
+    shown_frames++;
+    logged_frames++;
+    if (now - shown_time >= 1000000) {
+        snprintf(fps_text, sizeof(fps_text), "%.1f", shown_frames * 1000000.0 / (double)(now - shown_time));
+        shown_time   = now;
+        shown_frames = 0;
+    }
+#ifndef SHOCK_RELEASE
+    if (now - logged_time >= 5000000) {
+        ESP_LOGI(TAG, "%.1f fps at %dx%d", logged_frames * 1000000.0 / (double)(now - logged_time), picture_w,
+                 picture_h);
+        logged_time   = now;
+        logged_frames = 0;
+    }
+#endif
+}
+
 void SDL_RenderPresent(SDL_Renderer* renderer) {
     SDL_Surface* s = renderer->source;
     if (s == NULL || s->format->palette == NULL) {
@@ -216,6 +293,10 @@ void SDL_RenderPresent(SDL_Renderer* renderer) {
     update_lut(s->format->palette);
     uint16_t* picture = pictures[picture_index];
     convert(picture, s->pixels, s->w, s->h, s->pitch);
+    count_frame();
+    if (show_fps && fps_text[0]) {
+        draw_fps(picture, s->w, s->h, fps_text);
+    }
     display_present_async(picture);
     picture_index ^= 1;
     crashlog_progress();

@@ -28,6 +28,9 @@ void shock_input_mouse_move(int dx, int dy);
 void shock_input_mouse_button(int button, bool pressed);  // 0 left, 1 right, 2 middle
 void shock_input_mouse_wheel(int steps);
 
+// Shows or hides the frame rate in the corner of the picture (sdl_video.c).
+void shock_video_toggle_fps(void);
+
 #ifdef __cplusplus
 }
 #endif

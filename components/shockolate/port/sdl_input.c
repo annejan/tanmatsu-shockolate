@@ -407,6 +407,16 @@ static void handle_scancode(uint32_t code) {
         case BSP_INPUT_SCANCODE_ESCAPED_GREY_UP: key = 2; break;
         case BSP_INPUT_SCANCODE_ESCAPED_GREY_DOWN: key = 3; break;
         case BSP_INPUT_SCANCODE_SPACE: return;  // the space keys come as navigation events
+        case BSP_INPUT_SCANCODE_F2:
+            // Alt+F2 shows the frame rate (port/sdl_video.c). F2 alone is an
+            // MFD button, so only the combination is kept from the game.
+            if (mod_state & KMOD_ALT) {
+                if (!release) {
+                    shock_video_toggle_fps();
+                }
+                return;
+            }
+            break;
         default: break;
     }
     if (key >= 0) {

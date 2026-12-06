@@ -50,6 +50,7 @@ the USB-A host port, or use the badge's own keys:
 | F | Mouselook on or off |
 | Q, E | Lean left, right |
 | Volume keys | Speaker volume |
+| Alt+F2 | Show or hide the frame rate |
 | Other keys | The game's own keyboard commands |
 
 The badge has no F7 to F12 keys, so the game commands on those keys need
@@ -74,8 +75,10 @@ make run DEVICE=tanmatsu            # start it
 
 Use `DEVICE=konsool` for the Konsool.
 
-This is the debug build. It writes a log to `/sd/shock/log.txt`, and after a
-crash or a hang it writes a report to the log of the next run. Add
+This is the debug build. It writes a log to `/sd/shock/log.txt`, with the
+frame rate every 5 seconds, and after a crash or a hang it writes a report to
+the log of the next run. The engine's own messages go to
+`/sd/shock/engine.txt`. Add
 `RELEASE=1` to `make build` and `make install` for the release build, which
 leaves all that out (in `build/<device>-release`).
 
