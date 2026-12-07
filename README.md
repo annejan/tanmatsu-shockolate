@@ -118,8 +118,11 @@ music synthesizer's instrument bank data.
     `display.c` (from [tanmatsu-lara](https://github.com/annejan/tanmatsu-lara))
     then scales the picture onto the 800×480 panel with the PPA, on the same
     core. 640×480 fills the height of the panel.
-  - `fastmath.c` has faster versions of two engine functions that give
-    exactly the same results: `fix_div()` and `g3_vec_mag()`.
+  - `fastmath.c` has faster versions of engine maths that give exactly the
+    same results, such as `fix_div()` and `g3_vec_mag()`. `fastmap.c`,
+    `fastper.c` and `fastlin.c` do the same for the lit texture mappers
+    (walls, floors, perspective and linear), which draw most of the 3D
+    view.
   - `sdl_input.c` makes SDL key and mouse events from the badge's keyboard
     and a USB mouse (`main/usb_mouse.c` and `components/badge_hid`, from
     [tanmatsu-descent](https://github.com/annejan/tanmatsu-descent)), and
