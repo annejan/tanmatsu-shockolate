@@ -80,9 +80,13 @@ git clone --recursive https://github.com/annejan/tanmatsu-shockolate.git
 cd tanmatsu-shockolate
 make build DEVICE=tanmatsu
 make badgelink                      # once, gets the upload tool
-make install DEVICE=tanmatsu        # upload the app over USB
+make install-sd DEVICE=tanmatsu     # upload the app to the SD card over USB
 make run DEVICE=tanmatsu            # start it
 ```
+
+`make install-sd` puts the app in `/sd/apps/com.annejan.systemshock` on the
+SD card. The launcher copies it into AppFS when it starts, and can remove
+that copy again when AppFS is full. `make install` puts it in AppFS only.
 
 Use `DEVICE=konsool` for the Konsool.
 

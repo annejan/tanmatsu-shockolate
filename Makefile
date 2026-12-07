@@ -7,6 +7,8 @@ APP_SLUG ?= com.annejan.systemshock
 APP_TITLE ?= System Shock
 APP_REVISION ?= 1
 APP_DIR ?= /int/apps/$(APP_SLUG)
+SD_APP_DIR ?= /sd/apps/$(APP_SLUG)
+APP_EXECUTABLE ?= systemshock.bin
 
 # Build parameters
 # RELEASE=1: no log, crash report or other debugging aids (sdkconfigs/release
@@ -78,6 +80,23 @@ install-metadata:
 	./badgelink.sh fs upload $(APP_DIR)/icon16.png ../../metadata/icon16.png; \
 	./badgelink.sh fs upload $(APP_DIR)/icon32.png ../../metadata/icon32.png; \
 	./badgelink.sh fs upload $(APP_DIR)/icon64.png ../../metadata/icon64.png
+
+# Install on the SD card: the launcher lists /sd/apps/<slug>/ and copies the
+# executable into AppFS when the app starts, and can evict that copy again
+# when AppFS is full. "fs mkdir" on a folder that exists makes badgelink time
+# out, so check first. Remove an older AppFS-only install with
+# "badgelink.sh appfs delete $(APP_SLUG)".
+.PHONY: install-sd
+install-sd: build
+	cd badgelink/tools; \
+	for dir in /sd/apps $(SD_APP_DIR); do \
+		./badgelink.sh fs stat $$dir > /dev/null 2>&1 || ./badgelink.sh fs mkdir $$dir; \
+	done; \
+	./badgelink.sh fs upload $(SD_APP_DIR)/metadata.json ../../metadata/metadata.json; \
+	./badgelink.sh fs upload $(SD_APP_DIR)/icon16.png ../../metadata/icon16.png; \
+	./badgelink.sh fs upload $(SD_APP_DIR)/icon32.png ../../metadata/icon32.png; \
+	./badgelink.sh fs upload $(SD_APP_DIR)/icon64.png ../../metadata/icon64.png; \
+	./badgelink.sh fs upload $(SD_APP_DIR)/$(APP_EXECUTABLE) ../../$(BUILD)/application.bin
 
 .PHONY: run
 run:
