@@ -5,7 +5,7 @@ PORT ?= /dev/ttyACM0
 # Application metadata (see metadata/metadata.json)
 APP_SLUG ?= com.annejan.systemshock
 APP_TITLE ?= System Shock
-APP_REVISION ?= 1
+APP_REVISION ?= 2
 APP_DIR ?= /int/apps/$(APP_SLUG)
 SD_APP_DIR ?= /sd/apps/$(APP_SLUG)
 APP_EXECUTABLE ?= systemshock.bin
