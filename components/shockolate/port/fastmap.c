@@ -29,6 +29,7 @@
 #include "poly.h"
 #include "scrmac.h"
 #include "tmapint.h"
+#include "fastguard.h"
 
 // -- the fix helpers, as in Libraries/FIX/Source/fix.c ---------------------
 
@@ -68,6 +69,17 @@ static inline int light_run(fix i, fix di, int left) {
 //   2D: k = ((fix_fint(v) << wlog) + fix_fint(u)) & mask, texel bits[k]
 //   pixel = ltab[texel + fix_light(i)]  (trans: not written when texel == 0)
 // then u += du, v += dv, i += di. u, v and i are not needed afterwards.
+//
+// Within a light run the opaque pixels are software pipelined: the texels
+// of the next four pixels are loaded before the four pixels in hand are
+// looked up in the light table and stored. Each pixel is a chain of two
+// loads and a store (texel, light table, canvas), and the profile shows
+// the P4 stalling when a loaded byte is used a few instructions later;
+// now about 15 instructions lie between a load and its use. The stores
+// still go out in pixel order. Only the reads come earlier, which gives
+// the same bytes when the canvas does not overlap the texture or the light
+// table. The light table is a table of its own; a texture that overlaps the
+// canvas keeps the original loop (fastguard.h).
 static inline __attribute__((always_inline)) void lit_span(uchar *p, int32_t step, int n, const uchar *bits,
                                                            const uchar *ltab, uint32_t u, uint32_t du, uint32_t v,
                                                            uint32_t dv, fix i, fix di, uint32_t mask, uint32_t wlog,
@@ -81,13 +93,16 @@ static inline __attribute__((always_inline)) void lit_span(uchar *p, int32_t ste
 #define TEXEL()                                                                                         \
     (kind == SPAN_1D ? bits[(uint32_t)((int32_t)v >> s) & m1]                                           \
                      : bits[(((uint32_t)((int32_t)v >> 16) << wlog) + (uint32_t)((int32_t)u >> 16)) & mask])
+#define ADVANCE() (u += du, v += dv)
 
     // The runs need every i + j*di (j < n) to fit 32 bits: true when the
     // last one does, as they lie between i and the last. Otherwise (the
     // original's 32-bit adds wrap), for very short spans, and when the
-    // light changes faster than every 8 pixels or so: per pixel.
+    // light changes faster than every 8 pixels or so: per pixel. So does a
+    // zero step (no canvas has one), as the pipelined loop below stops on
+    // the pointer.
     int32_t prod, last;
-    if (n < 4 || (uint32_t)di + 8192u > 16384u || __builtin_mul_overflow(n - 1, di, &prod) ||
+    if (n < 4 || step == 0 || (uint32_t)di + 8192u > 16384u || __builtin_mul_overflow(n - 1, di, &prod) ||
         __builtin_add_overflow(i, prod, &last) || (kind == SPAN_1D && wlog > 16)) {
         uint32_t ii = (uint32_t)i;
         do {
@@ -111,37 +126,81 @@ static inline __attribute__((always_inline)) void lit_span(uchar *p, int32_t ste
 
     const fix last_level = last >> 16;
     for (;;) {
-        const int run    = ((i >> 16) == last_level) ? n : light_run(i, di, n);
-        const uchar* lrow = ltab + ((i >> 8) & 0xff00);
-        int m            = run;
+        const int run     = ((i >> 16) == last_level) ? n : light_run(i, di, n);
+        const uchar *lrow = ltab + ((i >> 8) & 0xff00);
+        int m             = run;
         n -= run;
         if (trans) {
-            do {
+            // Both texels first, then the (rarely taken) stores in order.
+            for (; m >= 2; m -= 2) {
+                uint32_t t0 = TEXEL();
+                ADVANCE();
+                uint32_t t1 = TEXEL();
+                ADVANCE();
+                if (t0 != 0) {
+                    p[0] = lrow[t0];
+                }
+                if (t1 != 0) {
+                    p[step] = lrow[t1];
+                }
+                p += 2 * step;
+            }
+            if (m) {
                 uint32_t t = TEXEL();
+                ADVANCE();
                 if (t != 0) {
                     *p = lrow[t];
                 }
                 p += step;
-                u += du;
-                v += dv;
-            } while (--m > 0);
-        } else {
-            for (; m >= 2; m -= 2) {
-                uint32_t t0 = TEXEL();
-                u += du;
-                v += dv;
-                uint32_t t1 = TEXEL();
-                u += du;
-                v += dv;
-                p[0]    = lrow[t0];
-                p[step] = lrow[t1];
-                p += 2 * step;
             }
-            if (m) {
+        } else {
+            if (m >= 8) {
+                // t0..t3: texels of the next four pixels, not yet stored.
+                uint32_t t0 = TEXEL();
+                ADVANCE();
+                uint32_t t1 = TEXEL();
+                ADVANCE();
+                uint32_t t2 = TEXEL();
+                ADVANCE();
+                uint32_t t3 = TEXEL();
+                ADVANCE();
+                // step > 0 here, so p reaches end after exactly
+                // (m - 4) / 4 groups of four.
+                const uchar *const end = p + (uint32_t)((m - 4) >> 2) * 4u * (uint32_t)step;
+                m                      = (m - 4) & 3;
+                do {
+                    uint32_t c0 = lrow[t0];
+                    uint32_t c1 = lrow[t1];
+                    uint32_t c2 = lrow[t2];
+                    uint32_t c3 = lrow[t3];
+                    t0          = TEXEL();
+                    ADVANCE();
+                    t1 = TEXEL();
+                    ADVANCE();
+                    t2 = TEXEL();
+                    ADVANCE();
+                    t3 = TEXEL();
+                    ADVANCE();
+                    p[0]        = c0;
+                    p[step]     = c1;
+                    p[2 * step] = c2;
+                    p[3 * step] = c3;
+                    p += 4 * step;
+                } while (p != end);
+                uint32_t c0 = lrow[t0];
+                uint32_t c1 = lrow[t1];
+                uint32_t c2 = lrow[t2];
+                uint32_t c3 = lrow[t3];
+                p[0]        = c0;
+                p[step]     = c1;
+                p[2 * step] = c2;
+                p[3 * step] = c3;
+                p += 4 * step;
+            }
+            for (; m > 0; m--) {
                 *p = lrow[TEXEL()];
+                ADVANCE();
                 p += step;
-                u += du;
-                v += dv;
             }
         }
         if (n == 0) {
@@ -150,6 +209,7 @@ static inline __attribute__((always_inline)) void lit_span(uchar *p, int32_t ste
         i += run * di;  // between the first i and last: no overflow
     }
 #undef TEXEL
+#undef ADVANCE
 }
 
 // -- gri_lit_wall_umap_loop_1D + HandleWallLitLoop1D_C (Flat8/fl8lw.c) -----
@@ -454,7 +514,8 @@ static int lit_floor_loop(grs_tmap_loop_info *tli) {
     void __real_##name(grs_tmap_loop_info *tli);             \
     void __wrap_##name(grs_tmap_loop_info *tli) {            \
         __real_##name(tli);                                  \
-        tli->loop_func = (void (*)())(loop);                 \
+        if (!fast_texture_in_canvas(&tli->bm))               \
+            tli->loop_func = (void (*)())(loop);             \
     }
 
 WRAP_INIT(gri_opaque_lit_wall1d_umap_init, lit_wall1d_loop)

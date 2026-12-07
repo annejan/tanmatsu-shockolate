@@ -47,6 +47,7 @@
 #include "plytyp.h"
 #include "scrdat.h"
 #include "tmapint.h"
+#include "fastguard.h"
 
 // -- fix_mul_asm_safe, as in Libraries/FIX/Source/fix.c ----------------------
 
@@ -709,7 +710,8 @@ static void trans_lit_per_vscan_scanline(grs_per_info *pi, grs_bitmap *bm) {
     void __real_##name(grs_bitmap *bm, grs_per_setup *ps);        \
     void __wrap_##name(grs_bitmap *bm, grs_per_setup *ps) {       \
         __real_##name(bm, ps);                                    \
-        ps->scanline_func = (void (*)())(scanline);               \
+        if (!fast_texture_in_canvas(bm))                          \
+            ps->scanline_func = (void (*)())(scanline);           \
     }
 
 WRAP_INIT(gri_opaque_lit_per_umap_hscan_init, opaque_lit_per_hscan_scanline)

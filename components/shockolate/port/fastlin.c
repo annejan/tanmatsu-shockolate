@@ -50,6 +50,7 @@
 #include "poly.h"
 #include "scrmac.h"
 #include "tmapint.h"
+#include "fastguard.h"
 
 int gri_lit_lin_umap_loop(grs_tmap_loop_info *tli);
 
@@ -379,7 +380,8 @@ static int lit_lin_loop(grs_tmap_loop_info *tli) {
     void __real_##name(grs_tmap_loop_info *tli);             \
     void __wrap_##name(grs_tmap_loop_info *tli) {            \
         __real_##name(tli);                                  \
-        tli->loop_func = (void (*)())(loop);                 \
+        if (!fast_texture_in_canvas(&tli->bm))               \
+            tli->loop_func = (void (*)())(loop);             \
     }
 
 WRAP_INIT(gri_opaque_lit_lin_umap_init, lit_lin_loop)
