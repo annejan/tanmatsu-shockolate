@@ -9,8 +9,8 @@ jobs:
   reuse:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: fsfe/reuse-action@v5
+      - uses: actions/checkout@v7
+      - uses: fsfe/reuse-action@v6
 
   build:
     runs-on: ubuntu-latest
@@ -20,7 +20,7 @@ jobs:
       matrix:
         device: [tanmatsu, konsool]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Build
@@ -30,7 +30,7 @@ jobs:
           # The release build: no log, crash report or other debugging aids.
           make build DEVICE=${{ matrix.device }} RELEASE=1 IDF_PATH="$IDF_PATH" IDF_SOURCE="$IDF_PATH/export.sh"
           cp build/${{ matrix.device }}-release/application.bin systemshock-${{ matrix.device }}.bin
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: systemshock-${{ matrix.device }}
           path: systemshock-${{ matrix.device }}.bin
@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - name: Attach binaries to the release
