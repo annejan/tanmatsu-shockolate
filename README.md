@@ -127,7 +127,9 @@ music synthesizer's instrument bank data.
     `fastper.c` and `fastlin.c` do the same for the lit texture mappers
     (walls, floors, perspective and linear), which draw most of the 3D
     view, `fastscl.c` for scaled bitmaps (objects and the HUD) and
-    `fastmono.c` for text.
+    `fastmono.c` for text. `fastcopy.c` writes the next frame's clear of
+    the 3D view behind the copy of it to the screen, while those memory
+    lines are still in the cache.
   - `sdl_input.c` makes SDL key and mouse events from the badge's keyboard
     and a USB mouse (`main/usb_mouse.c` and `components/badge_hid`, from
     [tanmatsu-descent](https://github.com/annejan/tanmatsu-descent)), and

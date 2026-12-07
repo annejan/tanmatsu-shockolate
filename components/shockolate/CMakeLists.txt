@@ -59,6 +59,7 @@ set(port_srcs
     port/fastlin.c
     port/fastscl.c
     port/fastmono.c
+    port/fastcopy.c
 )
 
 idf_component_register(
@@ -130,7 +131,7 @@ set(engine_opts
 set(fix_inline -include ${CMAKE_CURRENT_LIST_DIR}/port/fix_inline.h)
 set_source_files_properties(${engine_srcs} PROPERTIES COMPILE_OPTIONS "${engine_opts};${fix_inline}")
 # Port code that uses the engine's own headers is built like the engine.
-set_source_files_properties(port/movie_tanmatsu.c port/fastmath.c port/fastmap.c port/fastper.c port/fastlin.c port/fastscl.c port/fastmono.c PROPERTIES COMPILE_OPTIONS "${engine_opts}")
+set_source_files_properties(port/movie_tanmatsu.c port/fastmath.c port/fastmap.c port/fastper.c port/fastlin.c port/fastscl.c port/fastmono.c port/fastcopy.c PROPERTIES COMPILE_OPTIONS "${engine_opts}")
 # Upstream builds the game and Mac sources with a precompiled header, and some of
 # them rely on what it includes.
 set_source_files_properties(${game_srcs} ${mac_srcs} PROPERTIES COMPILE_OPTIONS
@@ -144,7 +145,8 @@ set_source_files_properties(${SS_SRC}/Libraries/FIX/Source/fix.c PROPERTIES COMP
 # exact faster loops (port/fastmap.c, through their init functions), as do the lit
 # perspective (port/fastper.c) and linear (port/fastlin.c) mappers. So do the
 # bitmap scaler (port/fastscl.c) and transparent mono bitmaps, which draw the
-# text (port/fastmono.c).
+# text (port/fastmono.c). The copy of the 3D view to the screen writes the
+# next frame's clear behind it (port/fastcopy.c).
 foreach(sym exit fopen open opendir stat access unlink remove rename mkdir critical_error AfilePrepareRes
         fix_div fix_mul_div fix_div_16_16_3 fix_sqrt g3_vec_mag g3_vec_normalize
         gri_opaque_lit_wall1d_umap_init gri_opaque_lit_wall_umap_init gri_trans_lit_wall_umap_init
@@ -153,7 +155,8 @@ foreach(sym exit fopen open opendir stat access unlink remove rename mkdir criti
         gri_trans_lit_per_umap_hscan_init gri_trans_lit_per_umap_vscan_init
         gri_opaque_lit_lin_umap_init gri_trans_lit_lin_umap_init
         gri_opaque_scale_umap_init gri_trans_scale_umap_init gri_trans_solid_scale_umap_init
-        gri_opaque_clut_scale_umap_init gri_trans_clut_scale_umap_init flat8_mono_ubitmap)
+        gri_opaque_clut_scale_umap_init gri_trans_clut_scale_umap_init flat8_mono_ubitmap
+        flat8_clear flat8_flat8_ubitmap Fast_Slot_Copy Fast_FullScreen_Copy SDL_FreeSurface)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${sym}")
 endforeach()
 # Keep a crash report for the next run (port/crashlog.c), and log the
